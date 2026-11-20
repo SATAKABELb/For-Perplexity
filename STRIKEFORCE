@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voxel Quest — прохождение</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#111;color:#fff;font-family:Arial,Helvetica,sans-serif}
+canvas{display:block}
+#ui{position:fixed;inset:0;pointer-events:none;z-index:5}
+.panel{position:absolute;background:rgba(10,14,20,.78);border:1px solid #3a4a5a;border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.45}
+#quest{top:12px;left:12px;width:305px}
+#quest h3{margin:0 0 6px;font-size:15px;color:#7ee787}
+#quest small{color:#9fb3c8}
+#stats{top:12px;right:12px;width:230px}
+.bar{height:11px;background:#222;border:1px solid #444;border-radius:6px;overflow:hidden;margin:3px 0 8px}
+.bar>div{height:100%;width:100%}
+#hpFill{background:#e5484d}
+#foodFill{background:#d29922}
+#msg{position:absolute;left:50%;top:16%;transform:translateX(-50%);background:rgba(0,0,0,.72);padding:9px 16px;border-radius:8px;font-size:15px;opacity:0;transition:.25s}
+#hotbar{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:7px}
+.slot{width:54px;height:54px;background:rgba(0,0,0,.55);border:2px solid #555;border-radius:7px;display:flex;align-items:center;justify-content:center;position:relative;font-size:11px;text-align:center}
+.slot.active{border-color:#ffd54a;box-shadow:0 0 12px #ffd54a}
+.slot span{position:absolute;bottom:2px;right:4px;font-size:11px;color:#fff}
+#cross{position:fixed;top:50%;left:50%;width:20px;height:20px;transform:translate(-50%,-50%);pointer-events:none;z-index:6}
+#cross:before,#cross:after{content:"";position:absolute;background:#fff;opacity:.85}
+#cross:before{left:9px;top:0;width:2px;height:20px}
+#cross:after{top:9px;left:0;width:20px;height:2px}
+#craft{position:absolute;right:12px;bottom:14px;width:310px;max-height:44vh;overflow:auto}
+#craft h4{margin:0 0 8px;color:#79c0ff}
+.recipe{display:flex;justify-content:space-between;gap:8px;background:#182230;border:1px solid #2c3e50;border-radius:6px;padding:6px 8px;margin-bottom:6px}
+.recipe button{pointer-events:auto;background:#238636;border:0;color:#fff;border-radius:5px;padding:4px 8px;cursor:pointer}
+.recipe button:disabled{background:#30363d;color:#777;cursor:not-allowed}
+#start,#dead,#win{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(3,7,12,.9);z-index:20;text-align:center}
+#start button,#dead button,#win button{margin-top:18px;padding:12px 26px;font-size:17px;border:0;border-radius:8px;background:#238636;color:#fff;cursor:pointer}
+#dead,#win{display:none}
+h1{margin:0 0 8px}
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div class="panel" id="quest">
+    <h3>Прохождение</h3>
+    <div id="questText"></div>
+    <small id="questHint"></small>
+  </div>
+
+  <div class="panel" id="stats">
+    <b>Герой</b>
+    <div>Здоровье</div><div class="bar"><div id="hpFill"></div></div>
+    <div>Голод</div><div class="bar"><div id="foodFill"></div></div>
+    <div id="timeText"></div>
+    <div id="mobText"></div>
+  </div>
+
+  <div class="panel" id="craft">
+    <h4>Крафт</h4>
+    <div id="recipes"></div>
+  </div>
+
+  <div id="hotbar"></div>
+  <div id="msg"></div>
+</div>
+
+<div id="cross"></div>
+
+<div id="start">
+  <div>
+    <h1>VOXEL QUEST</h1>
+    <p>Собери ресурсы, создай инструменты, переживи ночь<br>и победи Хранителя Бездны.</p>
+    <button id="playBtn">Начать приключение</button>
+    <p style="opacity:.7;font-size:12px">WASD — движение • Пробел — прыжок • Shift — бег<br>ЛКМ — атака/добыча • ПКМ — установка • 1–7 — слоты • E — крафт</p>
+  </div>
+</div>
+
+<div id="dead">
+  <div>
+    <h1>Вы погибли</h1>
+    <p id="deathReason"></p>
+    <button onclick="location.reload()">Возродиться</button>
+  </div>
+</div>
+
+<div id="win">
+  <div>
+    <h1>ПОБЕДА!</h1>
+    <p>Хранитель Бездны побеждён.<br>Вы прошли Voxel Quest.</p>
+    <button onclick="location.reload()">Начать заново</button>
+  </div>
+</div>
+
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.160.1/build/three.module.js"}}
+</script>
+
+<script type="module">
+import * as THREE from "three";
+
+const W=110,D=110,H=34;
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87ceeb);
+scene.fog=new THREE.Fog(0x87ceeb,35,105);
+
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.08,260);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(renderer.domElement);
+
+const sun=new THREE.DirectionalLight(0xffffff,1);
+sun.position.set(60,100,30);
+scene.add(sun,new THREE.AmbientLight(0xffffff,.45));
+
+const blockGeo=new THREE.BoxGeometry(1,1,1);
+const MAT={
+ grass:new THREE.MeshLambertMaterial({color:0x4caf50}),
+ dirt:new THREE.MeshLambertMaterial({color:0x795548}),
+ stone:new THREE.MeshLambertMaterial({color:0x9e9e9e}),
+ wood:new THREE.MeshLambertMaterial({color:0x8d6e63}),
+ leaves:new THREE.MeshLambertMaterial({color:0x2e7d32}),
+ coal:new THREE.MeshLambertMaterial({color:0x263238}),
+ iron:new THREE.MeshLambertMaterial({color:0xb0bec5}),
+ gold:new THREE.MeshLambertMaterial({color:0xffd54f}),
+ crystal:new THREE.MeshLambertMaterial({color:0x7c4dff,emissive:0x4a148c}),
+ plank:new THREE.MeshLambertMaterial({color:0xa1887f}),
+ obsidian:new THREE.MeshLambertMaterial({color:0x212121}),
+ portal:new THREE.MeshLambertMaterial({color:0x8e24aa,emissive:0x6a1b9a})
+};
+
+const BLOCKS={
+ grass:{hp:1,drop:"dirt",solid:true},
+ dirt:{hp:1,drop:"dirt",solid:true},
+ stone:{hp:3,drop:"stone",solid:true},
+ wood:{hp:2,drop:"wood",solid:true},
+ leaves:{hp:1,drop:"leaves",solid:true},
+ coal:{hp:3,drop:"coal",solid:true},
+ iron:{hp:4,drop:"iron",solid:true},
+ gold:{hp:4,drop:"gold",solid:true},
+ crystal:{hp:6,drop:"crystal",solid:true},
+ plank:{hp:1,drop:"plank",solid:true},
+ obsidian:{hp:8,drop:"obsidian",solid:true},
+ portal:{hp:999,drop:null,solid:true}
+};
+
+const ITEMS={
+ dirt:{name:"Земля",color:"#795548"},
+ stone:{name:"Камень",color:"#9e9e9e"},
+ wood:{name:"Дерево",color:"#8d6e63"},
+ leaves:{name:"Листва",color:"#2e7d32"},
+ coal:{name:"Уголь",color:"#263238"},
+ iron:{name:"Железо",color:"#b0bec5"},
+ gold:{name:"Золото",color:"#ffd54f"},
+ crystal:{name:"Кристалл",color:"#7c4dff"},
+ plank:{name:"Доски",color:"#a1887f"},
+ stick:{name:"Палка",color:"#a1887f"},
+ torch:{name:"Факел",color:"#ffb300"},
+ pickaxe:{name:"Кирка",color:"#90a4ae"},
+ sword:{name:"Меч",color:"#eceff1"},
+ ironPickaxe:{name:"Железная кирка",color:"#cfd8dc"},
+ ironSword:{name:"Железный меч",color:"#eceff1"},
+ apple:{name:"Яблоко",color:"#e53935"},
+ core:{name:"Ядро Бездны",color:"#7c4dff"}
+};
+
+const world=new Map();
+const blocksGroup=new THREE.Group();
+scene.add(blocksGroup);
+
+function key(x,y,z){return x+"|"+y+"|"+z}
+function getBlock(x,y,z){return world.get(key(Math.floor(x),Math.floor(y),Math.floor(z)))}
+function addBlock(x,y,z,type){
+ const k=key(x,y,z);
+ if(world.has(k))return;
+ const m=new THREE.Mesh(blockGeo,MAT[type]||MAT.stone);
+ m.position.set(x+.5,y+.5,z+.5);
+ m.userData={type,x,y,z};
+ blocksGroup.add(m);
+ world.set(k,m);
+}
+function removeBlock(x,y,z){
+ const k=key(x,y,z),m=world.get(k);
+ if(!m)return;
+ blocksGroup.remove(m);
+ world.delete(k);
+}
+function setBlock(x,y,z,type){
+ removeBlock(x,y,z);
+ if(type)addBlock(x,y,z,type);
+}
+
+// Генерация мира
+function heightAt(x,z){
+ let h=10+Math.sin(x*.09)*Math.cos(z*.09)*3+Math.sin((x+z)*.05)*2;
+ h+=Math.sin(x*.021)*Math.cos(z*.017)*4;
+ return Math.max(3,Math.min(22,Math.floor(h)));
+}
+
+for(let x=0;x<W;x++){
+ for(let z=0;z<D;z++){
+  const h=heightAt(x,z);
+  for(let y=0;y<h;y++){
+   let t=y===h-1?"grass":y>h-4?"dirt":"stone";
+   if(y<4)t="stone";
+   addBlock(x,y,z,t);
+  }
+  const r=Math.random();
+  if(r<.012&&h>5){
+   const ore=y=>addBlock(x,h-1-y,z,y<2?"coal":"iron");
+   ore(0);ore(1);
+  }
+  if(r>.994)addBlock(x,h-2,z,"gold");
+  if(r>.997)addBlock(x,h-3,z,"crystal");
+  if(r>.988&&r<.992){
+   for(let y=h;y<h+4;y++)addBlock(x,y,z,"wood");
+   for(let dx=-2;dx<=2;dx++)for(let dz=-2;dz<=2;dz++)for(let dy=3;dy<=5;dy++){
+    if(Math.abs(dx)+Math.abs(dz)+Math.abs(dy-4)<=3)addBlock(x+dx,h+dy,z+dz,"leaves");
+   }
+  }
+ }
+}
+
+// Границы мира
+for(let x=0;x<W;x++){
+ for(let z=0;z<D;z++){
+  addBlock(x,-1,z,"obsidian");
+  addBlock(x,H,z,"obsidian");
+ }
+}
+for(let y=0;y<H;y++){
+ for(let x=0;x<W;x++){
+  addBlock(x,y,-1,"obsidian");
+  addBlock(x,y,D,"obsidian");
+ }
+ for(let z=0;z<D;z++){
+  addBlock(-1,y,z,"obsidian");
+  addBlock(W,y,z,"obsidian");
+ }
+}
+
+// Игрок и состояние
+const player={
+ pos:new THREE.Vector3(W/2,26,D/2),
+ vel:new THREE.Vector3(),
+ yaw:0,pitch:0,
+ hp:100,maxHp:100,
+ food:100,maxFood:100,
+ onGround:false,
+ attackCooldown:0,
+ damageCooldown:0
+};
+
+let inventory={
+ dirt:0,stone:0,wood:0,leaves:0,coal:0,iron:0,gold:0,crystal:0,
+ plank:0,stick:0,torch:0,pickaxe:0,sword:0,ironPickaxe:0,ironSword:0,apple:0,core:0
+};
+
+let hotbar=["dirt","stone","wood","plank","torch","pickaxe","sword"];
+let activeSlot=0;
+
+const quests=[
+ {id:"wood",text:"Соберите 8 дерева",check:()=>inventory.wood>=8,hint:"ЛКМ по стволам деревьев"},
+ {id:"planks",text:"Создайте 16 досок",check:()=>inventory.plank>=16,hint:"Откройте крафт клавишей E"},
+ {id:"pick",text:"Создайте каменную кирку",check:()=>inventory.pickaxe>=1,hint:"Нужны доски и палки"},
+ {id:"stone",text:"Добудьте 20 камня",check:()=>inventory.stone>=20,hint:"Копайте камень киркой"},
+ {id:"coal",text:"Добудьте 6 угля",check:()=>inventory.coal>=6,hint:"Ищите тёмную руду под землёй"},
+ {id:"sword",text:"Создайте каменный меч",check:()=>inventory.sword>=1,hint:"Крафт: 2 камня + 1 палка"},
+ {id:"kills",text:"Победите 5 монстров",check:()=>state.kills>=5,hint:"Ночью появляются слаймы"},
+ {id:"iron",text:"Добудьте 8 железа",check:()=>inventory.iron>=8,hint:"Железо глубже угля"},
+ {id:"ironGear",text:"Создайте железные кирку и меч",check:()=>inventory.ironPickaxe>=1&&inventory.ironSword>=1,hint:"Нужны железо и палки"},
+ {id:"crystal",text:"Добудьте 3 кристалла",check:()=>inventory.crystal>=3,hint:"Фиолетовая руда в глубине"},
+ {id:"portal",text:"Активируйте портал Бездны",check:()=>state.portalActive,hint:"Постройте портал из обсидиана и вставьте 3 кристалла"},
+ {id:"boss",text:"Победите Хранителя Бездны",check:()=>state.bossDefeated,hint:"Он появится после активации портала"}
+];
+
+const state={
+ questIndex:0,kills:0,portalActive:false,bossDefeated:false,
+ time:8*60,night:false,gameOver:false,won:false,
+ mobs:[],drops:[],boss:null,bossHp:0
+};
+
+// Интерфейс
+const $=id=>document.getElementById(id);
+function msg(text){
+ const m=$("msg");
+ m.textContent=text;
+ m.style.opacity=1;
+ clearTimeout(m._t);
+ m._t=setTimeout(()=>m.style.opacity=0,2600);
+}
+
+function renderQuest(){
+ const q=quests[state.questIndex];
+ if(!q){
+  $("questText").innerHTML="<b style='color:#7ee787'>Все задания выполнены!</b>";
+  $("questHint").textContent="";
+  return;
+ }
+ $("questText").innerHTML=`<b>${state.questIndex+1}/${quests.length}.</b> ${q.text}`;
+ $("questHint").textContent="Подсказка: "+q.hint;
+}
+
+function renderStats(){
+ $("hpFill").style.width=Math.max(0,player.hp/player.maxHp*100)+"%";
+ $("foodFill").style.width=Math.max(0,player.food/player.maxFood*100)+"%";
+ const hours=Math.floor(state.time/60)%24;
+ const minutes=Math.floor(state.time%60);
+ $("timeText").textContent=`Время: ${String(hours).padStart(2,"0")}:${String(minutes).padStart(2,"0")} • ${state.night?"Ночь":"День"}`;
+ $("mobText").textContent=`Убито монстров: ${state.kills}`;
+}
+
+function renderHotbar(){
+ const bar=$("hotbar");
+ bar.innerHTML="";
+ hotbar.forEach((item,i)=>{
+  const div=document.createElement("div");
+  div.className="slot"+(i===activeSlot?" active":"");
+  const count=inventory[item]||0;
+  div.innerHTML=`<div style="width:26px;height:26px;border-radius:5px;background:${ITEMS[item]?.color||"#666"}"></div><span>${count}</span>`;
+  div.title=ITEMS[item]?.name||item;
+  bar.appendChild(div);
+ });
+}
+
+const RECIPES=[
+ {out:"plank",count:4,cost:{wood:1},name:"4 доски"},
+ {out:"stick",count:4,cost:{plank:2},name:"4 палки"},
+ {out:"torch",count:4,cost:{coal:1,stick:1},name:"4 факела"},
+ {out:"pickaxe",count:1,cost:{plank:3,stick:2},name:"Каменная кирка"},
+ {out:"sword",count:1,cost:{stone:2,stick:1},name:"Каменный меч"},
+ {out:"ironPickaxe",count:1,cost:{iron:3,stick:2},name:"Железная кирка"},
+ {out:"ironSword",count:1,cost:{iron:2,stick:1},name:"Железный меч"},
+ {out:"apple",count:1,cost:{leaves:4},name:"Яблоко"}
+];
+
+function canCraft(r){
+ return Object.entries(r.cost).every(([item,n])=>(inventory[item]||0)>=n);
+}
+function craft(r){
+ if(!canCraft(r))return;
+ for(const [item,n] of Object.entries(r.cost))inventory[item]-=n;
+ inventory[r.out]=(inventory[r.out]||0)+r.count;
+ msg("Создано: "+ITEMS[r.out].name+" ×"+r.count);
+ renderHotbar();renderCraft();checkQuests();
+}
+
+function renderCraft(){
+ const box=$("recipes");
+ box.innerHTML="";
+ RECIPES.forEach(r=>{
+  const row=document.createElement("div");
+  row.className="recipe";
+  const cost=Object.entries(r.cost).map(([i,n])=>`${ITEMS[i].name} ×${n}`).join(", ");
+  row.innerHTML=`<div><b>${r.name}</b><br><small>${cost}</small></div>`;
+  const b=document.createElement("button");
+  b.textContent="Создать";
+  b.disabled=!canCraft(r);
+  b.onclick=()=>craft(r);
+  row.appendChild(b);
+  box.appendChild(row);
+ });
+}
+
+function addItem(item,n=1){
+ inventory[item]=(inventory[item]||0)+n;
+ renderHotbar();renderCraft();checkQuests();
+}
+
+function checkQuests(){
+ const q=quests[state.questIndex];
+ if(!q)return;
+ if(q.check()){
+  state.questIndex++;
+  msg("Задание выполнено!");
+  if(state.questIndex<quests.length)msg("Новое задание: "+quests[state.questIndex].text);
+  renderQuest();
+ }
+}
+
+// Управление
+const keys={};
+addEventListener("keydown",e=>{
+ keys[e.code]=true;
+ if(e.code.startsWith("Digit")){
+  const n=+e.code.slice(5)-1;
+  if(n>=0&&n<hotbar.length){activeSlot=n;renderHotbar();}
+ }
+ if(e.code==="KeyE"){
+  const c=$("craft");
+  c.style.display=c.style.display==="none"?"block":"none";
+ }
+});
+addEventListener("keyup",e=>keys[e.code]=false);
+
+const startScreen=$("start");
+$("playBtn").onclick=()=>renderer.domElement.requestPointerLock();
+document.addEventListener("pointerlockchange",()=>{
+ startScreen.style.display=document.pointerLockElement?"none":"flex";
+});
+
+document.addEventListener("mousemove",e=>{
+ if(document.pointerLockElement!==renderer.domElement)return;
+ player.yaw-=e.movementX*.0022;
+ player.pitch-=e.movementY*.0022;
+ player.pitch=Math.max(-1.55,Math.min(1.55,player.pitch));
+});
+
+renderer.domElement.addEventListener("contextmenu",e=>e.preventDefault());
+
+const raycaster=new THREE.Raycaster();
+renderer.domElement.addEventListener("mousedown",e=>{
+ if(document.pointerLockElement!==renderer.domElement)return;
+ raycaster.setFromCamera(new THREE.Vector2(0,0),camera);
+ const hits=raycaster.intersectObjects([...world.values()]);
+ if(!hits.length)return;
+
+ const hit=hits[0],mesh=hit.object,data=mesh.userData;
+ if(e.button===0){
+  // Атака моба
+  const mob=state.mobs.find(m=>m.mesh===mesh);
+  if(mob){damageMob(mob,activeWeaponDamage());return;}
+  if(state.boss&&mesh===state.boss.mesh){damageBoss(activeWeaponDamage());return;}
+
+  const type=data.type,def=BLOCKS[type];
+  if(!def||!def.drop)return;
+  const power=activeToolPower();
+  const required=type==="stone"||type==="coal"||type==="iron"||type==="gold"||type==="crystal"||type==="obsidian";
+  if(required&&power<1){
+   msg("Нужна кирка!");
+   return;
+  }
+  if(type==="obsidian"&&power<2){
+   msg("Нужна железная кирка!");
+   return;
+  }
+  removeBlock(data.x,data.y,data.z);
+  if(def.drop)addItem(def.drop,1);
+  player.food=Math.max(0,player.food-.25);
+ } else if(e.button===2){
+  const item=hotbar[activeSlot];
+  if(!item||!(inventory[item]>0))return;
+  if(!BLOCKS[item])return;
+  const p=hit.point.clone().add(hit.face.normal.clone().multiplyScalar(.51));
+  const bx=Math.floor(p.x),by=Math.floor(p.y),bz=Math.floor(p.z);
+  if(getBlock(bx,by,bz))return;
+  setBlock(bx,by,bz,item);
+  inventory[item]--;
+  renderHotbar();renderCraft();checkQuests();
+ }
+});
+
+function activeToolPower(){
+ if(inventory.ironPickaxe>0)return 2;
+ if(inventory.pickaxe>0)return 1;
+ return 0;
+}
+function activeWeaponDamage(){
+ if(inventory.ironSword>0)return 34;
+ if(inventory.sword>0)return 22;
+ return 8;
+}
+
+// Мобы
+function makeMobMesh(color,scale=1){
+ const g=new THREE.Group();
+ const body=new THREE.Mesh(new THREE.BoxGeometry(.8*scale,.8*scale,.8*scale),new THREE.MeshLambertMaterial({color}));
+ body.position.y=.4*scale;
+ g.add(body);
+ return g;
+}
+
+function spawnMob(type="slime"){
+ const x=player.pos.x+(Math.random()*24-12);
+ const z=player.pos.z+(Math.random()*24-12);
+ let y=H-1;
+ while(y>0&&!getBlock(x,y,z))y--;
+ if(y<=0)return;
+ const color=type==="slime"?0x4caf50:0x8e24aa;
+ const mesh=makeMobMesh(color,type==="slime"?1:1.25);
+ mesh.position.set(x+.5,y+1,z+.5);
+ scene.add(mesh);
+ state.mobs.push({mesh,hp:type==="slime"?30:45,speed:type==="slime"?2.3:3.1,type});
+}
+
+function damageMob(mob,dmg){
+ mob.hp-=dmg;
+ mob.mesh.children[0].material.color.setHex(0xff5252);
+ setTimeout(()=>mob.mesh.children[0].material.color.setHex(mob.type==="slime"?0x4caf50:0x8e24aa),120);
+ if(mob.hp<=0){
+  scene.remove(mob.mesh);
+  state.mobs=state.mobs.filter(m=>m!==mob);
+  state.kills++;
+  addItem("apple",Math.random()<.5?1:0);
+  addItem("crystal",Math.random()<.15?1:0);
+  msg("Монстр побеждён!");
+  checkQuests();
+ }
+}
+
+function damagePlayer(dmg,reason){
+ if(player.damageCooldown>0||state.gameOver)return;
+ player.hp-=dmg;
+ player.damageCooldown=.7;
+ msg("Получен урон: "+Math.round(dmg));
+ if(player.hp<=0){
+  state.gameOver=true;
+  $("deathReason").textContent=reason||"Вы погибли в мире Voxel Quest.";
+  $("dead").style.display="flex";
+  document.exitPointerLock();
+ }
+}
+
+// Босс
+function spawnBoss(){
+ const mesh=makeMobMesh(0x7c4dff,3.2);
+ mesh.position.set(W/2+.5,18,D/2+.5);
+ scene.add(mesh);
+ state.boss={mesh,hp:500,maxHp:500};
+ state.bossHp=500;
+ msg("ХРАНИТЕЛЬ БЕЗДНЫ ПРОБУДИЛСЯ!");
+}
+
+function damageBoss(dmg){
+ if(!state.boss)return;
+ state.boss.hp-=dmg;
+ state.bossHp=state.boss.hp;
+ state.boss.mesh.children[0].material.color.setHex(0xffffff);
+ setTimeout(()=>state.boss.mesh.children[0].material.color.setHex(0x7c4dff),120);
+ if(state.boss.hp<=0){
+  scene.remove(state.boss.mesh);
+  state.boss=null;
+  state.bossDefeated=true;
+  addItem("core",1);
+  msg("Хранитель Бездны побеждён!");
+  state.won=true;
+  $("win").style.display="flex";
+  document.exitPointerLock();
+  checkQuests();
+ }
+}
+
+// Портал
+function tryActivatePortal(){
+ if(state.portalActive)return;
+ let crystals=0,obsidian=0;
+ for(const [,mesh] of world){
+  if(mesh.userData.type==="crystal")crystals++;
+  if(mesh.userData.type==="obsidian")obsidian++;
+ }
+ if(crystals>=3&&obsidian>=20){
+  state.portalActive=true;
+  for(let x=W/2-2;x<=W/2+2;x++)for(let y=12;y<=17;y++)for(let z=D/2-2;z<=D/2+2;z++){
+   if(Math.abs(x-W/2)===2||Math.abs(z-D/2)===2)setBlock(x,y,z,"portal");
+  }
+  msg("Портал Бездны активирован!");
+  spawnBoss();
+  checkQuests();
+ } else {
+  msg("Для портала нужно: 20 обсидиана в мире и 3 кристалла в инвентаре.");
+ }
+}
+
+// Физика
+function collides(pos){
+ const r=.32;
+ for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){
+  if(getBlock(pos.x+dx*r,pos.y+dy*r,pos.z+dz*r))return true;
+ }
+ return false;
+}
+
+function updatePlayer(dt){
+ const sprint=keys.ShiftLeft?1.55:1;
+ const speed=5.4*sprint;
+ const forward=new THREE.Vector3(-Math.sin(player.yaw),0,-Math.cos(player.yaw));
+ const right=new THREE.Vector3(-forward.z,0,forward.x);
+ const move=new THREE.Vector3();
+ if(keys.KeyW)move.add(forward);
+ if(keys.KeyS)move.sub(forward);
+ if(keys.KeyD)move.add(right);
+ if(keys.KeyA)move.sub(right);
+ if(move.lengthSq())move.normalize().multiplyScalar(speed*dt);
+
+ const oldX=player.pos.x,oldZ=player.pos.z;
+ player.pos.x+=move.x;player.pos.z+=move.z;
+ if(collides(player.pos)){player.pos.x=oldX;player.pos.z=oldZ;}
+
+ player.vel.y-=24*dt;
+ const oldY=player.pos.y;
+ player.pos.y+=player.vel.y*dt;
+ if(collides(player.pos)){
+  player.pos.y=oldY;
+  player.vel.y=keys.Space?8.4:0;
+  player.onGround=true;
+ } else player.onGround=false;
+
+ if(player.pos.y<-8){
+  player.pos.set(W/2,26,D/2);
+  damagePlayer(25,"Вы выпали из мира.");
+ }
+
+ camera.position.copy(player.pos).add(new THREE.Vector3(0,1.65,0));
+ camera.rotation.set(player.pitch,player.yaw,0,"YXZ");
+
+ player.attackCooldown=Math.max(0,player.attackCooldown-dt);
+ player.damageCooldown=Math.max(0,player.damageCooldown-dt);
+
+ if(keys.KeyF)tryActivatePortal();
+}
+
+// Игровой цикл
+let last=performance.now(),spawnTimer=0,foodTimer=0;
+function animate(){
+ requestAnimationFrame(animate);
+ const now=performance.now();
+ const dt=Math.min(.05,(now-last)/1000);
+ last=now;
+
+ if(!state.gameOver&&!state.won){
+  updatePlayer(dt);
+
+  state.time+=dt*8;
+  if(state.time>=1440)state.time=0;
+  const hour=state.time/60;
+  state.night=hour>=20||hour<6;
+  const dayLight=state.night?.16:1;
+  sun.intensity=dayLight;
+  scene.background.setHex(state.night?0x0b1020:0x87ceeb);
+  scene.fog.color.setHex(state.night?0x0b1020:0x87ceeb);
+
+  foodTimer+=dt;
+  if(foodTimer>4){
+   foodTimer=0;
+   player.food=Math.max(0,player.food-1);
+   if(player.food<=0)damagePlayer(4,"Вы умерли от голода.");
+   if(player.food>80&&player.hp<player.maxHp)player.hp=Math.min(player.maxHp,player.hp+3);
+  }
+
+  spawnTimer+=dt;
+  if(state.night&&spawnTimer>3.5&&state.mobs.length<10){
+   spawnTimer=0;
+   spawnMob(Math.random()<.8?"slime":"void");
+  }
+
+  // Мобы преследуют игрока
+  for(const mob of [...state.mobs]){
+   const dir=player.pos.clone().sub(mob.mesh.position);
+   dir.y=0;
+   const dist=dir.length();
+   if(dist>0.1){
+    dir.normalize().multiplyScalar(mob.speed*dt);
+    const old=mob.mesh.position.clone();
+    mob.mesh.position.add(dir);
+    if(getBlock(mob.mesh.position.x,mob.mesh.position.y,mob.mesh.position.z)){
+     mob.mesh.position.copy(old);
+     mob.mesh.position.y+=.12;
+    }
+   }
+   if(dist<1.3)damagePlayer(mob.type==="slime"?7:11,"Вас одолели монстры.");
+  }
+
+  // Босс
+  if(state.boss){
+   const dir=player.pos.clone().sub(state.boss.mesh.position);
+   dir.y=0;
+   const dist=dir.length();
+   if(dist>2){
+    dir.normalize().multiplyScalar(2.6*dt);
+    state.boss.mesh.position.add(dir);
+   }
+   if(dist<3.2)damagePlayer(16,"Хранитель Бездны уничтожил вас.");
+   if(Math.random()<dt*.5){
+    const orb=new THREE.Mesh(new THREE.SphereGeometry(.35,10,10),new THREE.MeshBasicMaterial({color:0xba68c8}));
+    orb.position.copy(state.boss.mesh.position).add(new THREE.Vector3(0,2,0));
+    scene.add(orb);
+    const dirToPlayer=player.pos.clone().add(new THREE.Vector3(0,1,0)).sub(orb.position).normalize();
+    orb.userData={vel:dirToPlayer.multiplyScalar(14),life:3};
+    state.drops.push(orb);
+   }
+  }
+
+  for(const orb of [...state.drops]){
+   orb.position.add(orb.userData.vel.clone().multiplyScalar(dt));
+   orb.userData.life-=dt;
+   if(orb.position.distanceTo(player.pos.clone().add(new THREE.Vector3(0,1,0)))<1.1){
+    damagePlayer(9,"Вас уничтожила магия Бездны.");
+    scene.remove(orb);
+    state.drops=state.drops.filter(o=>o!==orb);
+   } else if(orb.userData.life<=0){
+    scene.remove(orb);
+    state.drops=state.drops.filter(o=>o!==orb);
+   }
+  }
+
+  renderStats();
+ }
+
+ renderer.render(scene,camera);
+}
+
+// Сохранение
+function save(){
+ localStorage.setItem("voxelQuestSave",JSON.stringify({
+  inventory,state:{...state,mobs:[],drops:[],boss:null},
+  player:{hp:player.hp,food:player.food,pos:[player.pos.x,player.pos.y,player.pos.z]}
+ }));
+ msg("Игра сохранена.");
+}
+function load(){
+ try{
+  const data=JSON.parse(localStorage.getItem("voxelQuestSave"));
+  if(!data)return;
+  inventory=data.inventory;
+  Object.assign(state,data.state);
+  player.hp=data.player.hp;
+  player.food=data.player.food;
+  player.pos.fromArray(data.player.pos);
+  msg("Игра загружена.");
+ }catch(e){}
+}
+
+addEventListener("keydown",e=>{
+ if(e.code==="KeyK")save();
+ if(e.code==="KeyL")load();
+});
+
+// Старт
+renderQuest();
+renderStats();
+renderHotbar();
+renderCraft();
+msg("Соберите 8 дерева, чтобы начать.");
+animate();
+
+addEventListener("resize",()=>{
+ camera.aspect=innerWidth/innerHeight;
+ camera.updateProjectionMatrix();
+ renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
